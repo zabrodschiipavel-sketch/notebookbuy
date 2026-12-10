@@ -144,3 +144,21 @@ def test_get_price_drops_with_identical_timestamps(db):
     assert by_id[1]["first_price"] == 10000
     assert by_id[1]["last_price"] == 8000
     assert by_id[1]["drop_pct"] == 20.0
+
+
+def test_parse_amount_separators():
+    assert lappars._parse_amount("1 234,56 €") == 1234.56
+    assert lappars._parse_amount("1.234,56 €") == 1234.56
+    assert lappars._parse_amount("12.999 lei") == 12999.0
+    assert lappars._parse_amount("1,234") == 1234.0
+    assert lappars._parse_amount("1500.5") == 1500.5
+    assert lappars._parse_amount("9\xa0999 lei") == 9999.0
+    assert lappars._parse_amount("договорная") == 0.0
+
+
+def test_price_mdl_from_structured_and_numeric_values():
+    eur = lappars._price_mdl_from_ad({"price": {"value": {"value": 1000, "unit": "UNIT_EUR"}}})
+    assert eur == 1000 * lappars.EUR_TO_MDL
+    assert lappars._price_mdl_from_ad({"price": {"value": 7500}}) == 7500.0
+    # Decimals must not be glued onto the integer part (old bug: 1500.5 -> 15005).
+    assert lappars._price_mdl_from_ad({"price": {"value": "1500.5 lei"}}) == 1500.5

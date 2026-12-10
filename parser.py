@@ -66,6 +66,17 @@ YEAR_REGEX = re.compile(r'\b(20(?:0[8-9]|1[0-9]|2[0-5]))\b') # Years from 2008 t
 _WARRANTY_BEFORE_RE = re.compile(r'(?:гарант\w*|garan\w*|warranty|до|pina|pana|until)[\s:]*$')
 
 
+_SSD_SIZES = r"(128|250|256|500|512|1000|1024|2000|2048)"
+_SSD_GB_PATTERNS = (
+    # 512gb, 512 гб, 512g, 512 ssd, 512 nvme
+    re.compile(r"(?<!\d)" + _SSD_SIZES + r"\s*(?:gb|гб|g|ssd|nvme|hdd|emmc|m\.?2)\b"),
+    # ssd 512, ssd: 512, nvme - 1000
+    re.compile(r"\b(?:ssd|nvme|hdd|emmc|m\.?2|диск|stocare)\W{0,10}" + _SSD_SIZES + r"\b"),
+    # i5/16/512 — but not "/2000 lei"
+    re.compile(r"/\s*" + _SSD_SIZES + r"\b(?!\s*(?:lei|лей|mdl|€|\$|eur|usd))"),
+)
+
+
 class LaptopParser:
     @staticmethod
     def estimate_year(cpu_name: str) -> int | None:
@@ -123,10 +134,13 @@ class LaptopParser:
         if tb_match:
             return int(tb_match.group(1)) * 1024
 
-        # Затем ищем типичные объемы SSD в гигабайтах (256gb, 512, 1024 гб)
-        gb_match = re.search(r'\b(128|250|256|500|512|1000|1024|2000|2048)\s*(gb|гб|g|ssd)?\b', text)
-        if gb_match:
-            return int(gb_match.group(1))
+        # Затем типичные объёмы в гигабайтах. Голое число принимаем только рядом с
+        # единицей, словом-накопителем или в записи "16/512": иначе цена или
+        # "RTX 2000" превращались в объём SSD.
+        for pattern in _SSD_GB_PATTERNS:
+            gb_match = pattern.search(text)
+            if gb_match:
+                return int(gb_match.group(1))
 
         return 0
 

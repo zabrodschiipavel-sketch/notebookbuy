@@ -7,8 +7,10 @@ the analyzer, dashboard, and bundled app cannot drift apart.
 import datetime
 import re
 
+from currency import USD_TO_MDL
 
-ANALYSIS_VERSION = "2026-06-11.1" # Parser fixes: RAM vs SSD sizes, M-chip title guard, warranty years, G7 CPU suffixes
+
+ANALYSIS_VERSION = "2026-12-10.1" # SSD sizes need a unit or storage context; price separators
 
 
 MIN_PRICE_MDL = 500
@@ -65,7 +67,9 @@ def is_unwanted_ad(title: str, description: str = "") -> bool:
 
 
 # --- Fallback Tiers and Estimation Logic ---
-MDL_USD_RATE = 18.0
+# Live USD->MDL rate (cached daily, with fallbacks) so world prices are converted
+# with the same rate the scraper uses for ad prices.
+MDL_USD_RATE = USD_TO_MDL
 
 # The CPU_TIERS, GPU_TIERS, get_cpu_tier_info, get_gpu_tier_info,
 # estimate_fallback_price, and estimate_fallback_score functions

@@ -226,3 +226,16 @@ def test_slitted_and_standalone_ssd():
     # 256gb standalone
     res3 = LaptopParser.regex_parse("8gb ram 256gb", "Dell Inspiron")
     assert res3["ssd"] == 256
+
+
+def test_bare_numbers_are_not_ssd_sizes():
+    """A price or a model number must not become the SSD size."""
+    assert LaptopParser._extract_ssd("nvidia rtx 2000 ada, 32gb ram") == 0
+    assert LaptopParser._extract_ssd("pret 1000 negociabil") == 0
+    assert LaptopParser._extract_ssd("i5 16gb / 2000 lei") == 0
+
+
+def test_ssd_size_in_context():
+    assert LaptopParser._extract_ssd("ssd: 512, ram 16") == 512
+    assert LaptopParser._extract_ssd("i5-1135g7/16/512") == 512
+    assert LaptopParser._extract_ssd("1000 nvme") == 1000

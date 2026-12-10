@@ -6,11 +6,30 @@ on:
     - cron: '0 6 * * *'
   workflow_dispatch: # Позволяет запускать вручную из интерфейса GitHub
 
+# Два запуска подряд (расписание + ручной) не должны одновременно писать в БД.
+concurrency:
+  group: daily-scrape
+  cancel-in-progress: false
+
+permissions:
+  contents: write   # хранение БД в ассетах релиза data-latest
+  actions: write    # keepalive: повторное включение workflow по расписанию
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  GH_TOKEN: ${{ github.token }}
+  # Релиз-хранилище состояния. Кэш Actions удаляется через 7 дней без обращений,
+  # поэтому он только запасной вариант, а не единственная копия базы.
+  DATA_RELEASE: data-latest
+  STATE_FILES: >-
+    laptops_database.db
+    pricehistory_cache.json
+    notebookcheck_cache.json
+    digest_history.json
+
 jobs:
   scrape-and-analyze:
     runs-on: ubuntu-latest
-    env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
     steps:
       - name: Checkout repository
@@ -26,8 +45,21 @@ jobs:
           python -m pip install --upgrade pip
           pip install .
 
-      # Восстанавливаем БД и кэш-файлы из кэша GitHub Actions
-      - name: Restore Scraper Cache & DB
+      # Основная копия состояния — ассеты релиза data-latest.
+      - name: Restore DB from data release
+        id: release_state
+        run: |
+          if gh release download "$DATA_RELEASE" --dir . --clobber && [ -s laptops_database.db ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+            ls -l $STATE_FILES 2>/dev/null || true
+          else
+            echo "::warning::Релиз $DATA_RELEASE не найден — пробую кэш Actions"
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Запасной путь: кэш GitHub Actions (живёт 7 дней без обращений).
+      - name: Restore Scraper Cache & DB (fallback)
+        if: steps.release_state.outputs.found != 'true'
         uses: actions/cache/restore@v5
         with:
           path: |
@@ -39,8 +71,15 @@ jobs:
           restore-keys: |
             scraper-db-cache-
 
+      - name: Warn when starting from an empty DB
+        run: |
+          if [ ! -s laptops_database.db ]; then
+            echo "::warning::База не найдена ни в релизе, ни в кэше — история цен начнётся заново"
+          fi
+
       # Запуск сбора объявлений по всей Молдове
       - name: Run Scraper (All Moldova)
+        id: scrape
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
@@ -68,8 +107,25 @@ jobs:
         run: |
           python send_telegram.py
 
-      # Сохраняем обновленную БД и кэш-файлы обратно в кэш — после отправки,
-      # чтобы попала и история дайджестов (если шаг упал — данные не теряются)
+      # Сохраняем состояние, если скрапер отработал: даже когда анализ или
+      # отправка упали, новые объявления и история цен не должны пропасть.
+      # Внимание: репозиторий публичный, ассеты релиза видны всем.
+      - name: Save DB to data release
+        if: always() && steps.scrape.outcome == 'success'
+        run: |
+          files=""
+          for f in $STATE_FILES; do [ -s "$f" ] && files="$files $f"; done
+          if [ -z "$files" ]; then
+            echo "::warning::Нечего сохранять"; exit 0
+          fi
+          if ! gh release view "$DATA_RELEASE" >/dev/null 2>&1; then
+            gh release create "$DATA_RELEASE" --prerelease --latest=false \
+              --title "Data snapshot (auto)" \
+              --notes "Состояние ежедневного скрапера. Перезаписывается каждым успешным запуском."
+          fi
+          gh release upload "$DATA_RELEASE" $files --clobber
+
+      # Кэш — вторая копия; сохраняется всегда, как и раньше.
       - name: Save Scraper Cache & DB
         if: always()
         uses: actions/cache/save@v5
@@ -83,6 +139,7 @@ jobs:
 
       # Загружаем сгенерированные текстовые и CSV отчеты как артефакты сборки
       - name: Upload Analysis Reports
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: laptop-reports
@@ -91,3 +148,30 @@ jobs:
             pricehistory_cache.json
             notebookcheck_cache.json
           retention-days: 7
+          if-no-files-found: ignore
+
+      # GitHub отключает workflow по расписанию после 60 дней без активности
+      # в репозитории — так дайджест молча пропал с 24.11. Повторное включение
+      # через API сбрасывает этот счётчик без пустых коммитов.
+      - name: Keep scheduled workflows alive
+        if: always()
+        continue-on-error: true
+        run: |
+          for wf in daily_scrape.yml ci.yml; do
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/$wf/enable" \
+              && echo "enabled $wf"
+          done
+
+      # Если что-то упало — сообщаем в тот же чат, а не молчим.
+      - name: Alert on failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          [ -n "$TELEGRAM_BOT_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ] || exit 0
+          curl -sS -o /dev/null --fail \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=⚠️ Ежедневный скрапер ноутбуков упал: ${RUN_URL}"

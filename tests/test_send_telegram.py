@@ -1,4 +1,5 @@
 """Tests for the Telegram digest: deal selection, cache lookup, formatting."""
+import send_telegram
 from app_config import DIGEST_REGION
 from estimation import external_cache_key, plausible_nbc_score
 from send_telegram import (
@@ -52,12 +53,13 @@ def make_row(**overrides) -> dict:
     return row
 
 
-def test_world_price_cache_hit_uses_component_key():
+def test_world_price_cache_hit_uses_component_key(monkeypatch):
     """The analyzer keys its caches by CPU+GPU+RAM; the digest must read them
     with the same key (it used to look up by ad id and always miss)."""
     row = make_row()
     key = external_cache_key(row["cpu"], row["gpu"], row["ram"])
-    price_cache = {key: {"current_usd": 1000}}  # 18 000 MDL at the fixed rate
+    monkeypatch.setattr(send_telegram, "MDL_USD_RATE", 18.0)
+    price_cache = {key: {"current_usd": 1000}}  # 18 000 MDL at the pinned rate
     nbc_cache = {key: {"score": 87}}
 
     deals = process_deals([row], price_cache, nbc_cache, COMPONENTS)

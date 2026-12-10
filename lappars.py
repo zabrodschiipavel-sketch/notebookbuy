@@ -209,19 +209,49 @@ def _spec_tags_from_features(ad: dict) -> list[str]:
     return tags
 
 
+def _parse_amount(text: str) -> float:
+    """Read the first number in a price string, honouring thousands/decimal separators.
+
+    "1 234,56 €" -> 1234.56, "1.234" -> 1234, "1500.5" -> 1500.5. The old parser glued
+    every digit run together, so "1.234,56" became 123456.
+    """
+    m = re.search(r"\d+(?:[.,]\d+)*", text.replace("\xa0", "").replace(" ", ""))
+    if not m:
+        return 0.0
+    num = m.group(0)
+    seps = [c for c in num if c in ".,"]
+    if not seps:
+        return float(num)
+    last = max(num.rfind("."), num.rfind(","))
+    tail = num[last + 1:]
+    # A last group of 1-2 digits is a decimal part; a group of 3 is a thousands group.
+    if len(tail) <= 2:
+        whole = re.sub(r"[.,]", "", num[:last])
+        return float(f"{whole}.{tail}")
+    return float(re.sub(r"[.,]", "", num))
+
+
 def _price_mdl_from_ad(ad: dict) -> float:
     """Parse the price feature and convert EUR/USD amounts to MDL."""
     price_feature = ad.get("price")
     if not (isinstance(price_feature, dict) and price_feature.get("value")):
         return 0.0
-    val_str = str(price_feature["value"]).lower()
-    digits = re.findall(r"\d+", val_str.replace("\xa0", "").replace(" ", ""))
-    if not digits:
+    value = price_feature["value"]
+    if isinstance(value, dict):
+        # Structured value: {"value": 1500, "unit": "UNIT_EUR", ...}
+        amount = value.get("value")
+        unit_str = " ".join(str(v) for k, v in value.items() if k != "value").lower()
+        raw_price = float(amount) if isinstance(amount, (int, float)) else _parse_amount(str(amount or ""))
+    elif isinstance(value, (int, float)):
+        raw_price, unit_str = float(value), ""
+    else:
+        unit_str = str(value).lower()
+        raw_price = _parse_amount(unit_str)
+    if raw_price <= 0:
         return 0.0
-    raw_price = float("".join(digits))
-    if "€" in val_str or "eur" in val_str:
+    if "€" in unit_str or "eur" in unit_str:
         return raw_price * EUR_TO_MDL
-    if "$" in val_str or "usd" in val_str:
+    if "$" in unit_str or "usd" in unit_str:
         return raw_price * USD_TO_MDL
     return raw_price
 
